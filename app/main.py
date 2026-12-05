@@ -38,9 +38,14 @@ small{color:#69758a}
 
 def normalize_dropbox_url(value: str) -> str:
     parsed = urlparse(value.strip())
-    if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ALLOWED_HOSTS:
+    host = (parsed.hostname or "").lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        raise HTTPException(400, "پورت لینک معتبر نیست.")
+    if parsed.scheme != "https" or host not in ALLOWED_HOSTS or port not in (None, 443):
         raise HTTPException(400, "فقط لینک HTTPS اشتراک‌گذاری Dropbox پذیرفته می‌شود.")
-    if not parsed.path or parsed.path == "/":
+    if parsed.username or parsed.password or not parsed.path or parsed.path == "/":
         raise HTTPException(400, "لینک Dropbox معتبر نیست.")
     query = dict(parse_qsl(parsed.query, keep_blank_values=True))
     query.pop("raw", None)
@@ -51,27 +56,46 @@ def normalize_dropbox_url(value: str) -> str:
 async def download_image(shared_url: str) -> tuple[bytes, str]:
     url = normalize_dropbox_url(shared_url)
     headers = {"User-Agent": "DropboxVisionBridge/1.0", "Accept": "image/*"}
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=False) as client:
+    timeout = httpx.Timeout(REQUEST_TIMEOUT)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         for _ in range(6):
-            response = await client.get(url, headers=headers)
-            if response.is_redirect:
-                location = response.headers.get("location")
-                if not location:
-                    raise HTTPException(502, "تغییرمسیر Dropbox ناقص است.")
-                url = urljoin(url, location)
-                parsed = urlparse(url)
-                if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ALLOWED_HOSTS:
-                    raise HTTPException(400, "مقصد تغییرمسیر خارج از دامنه‌های مجاز Dropbox است.")
-                continue
-            response.raise_for_status()
-            content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
-            if content_type not in IMAGE_TYPES:
-                raise HTTPException(415, "فایل دریافت‌شده تصویر پشتیبانی‌شده نیست.")
-            if len(response.content) > MAX_IMAGE_BYTES:
-                raise HTTPException(413, "حجم تصویر بیش از حد مجاز است.")
-            if not response.content:
-                raise HTTPException(400, "فایل تصویر خالی است.")
-            return response.content, content_type
+            try:
+                async with client.stream("GET", url, headers=headers) as response:
+                    if response.is_redirect:
+                        location = response.headers.get("location")
+                        if not location:
+                            raise HTTPException(502, "تغییرمسیر Dropbox ناقص است.")
+                        url = urljoin(url, location)
+                        parsed = urlparse(url)
+                        try:
+                            port = parsed.port
+                        except ValueError:
+                            raise HTTPException(400, "پورت مقصد تغییرمسیر معتبر نیست.")
+                        if parsed.scheme != "https" or (parsed.hostname or "").lower() not in ALLOWED_HOSTS or port not in (None, 443):
+                            raise HTTPException(400, "مقصد تغییرمسیر خارج از دامنه‌های مجاز Dropbox است.")
+                        continue
+                    if response.status_code >= 400:
+                        raise HTTPException(502, f"Dropbox دریافت تصویر را با کد {response.status_code} رد کرد.")
+                    content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+                    if content_type not in IMAGE_TYPES:
+                        raise HTTPException(415, "فایل دریافت‌شده تصویر پشتیبانی‌شده نیست.")
+                    declared_size = response.headers.get("content-length")
+                    if declared_size and declared_size.isdigit() and int(declared_size) > MAX_IMAGE_BYTES:
+                        raise HTTPException(413, "حجم تصویر بیش از حد مجاز است.")
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_IMAGE_BYTES:
+                            raise HTTPException(413, "حجم تصویر بیش از حد مجاز است.")
+                        chunks.append(chunk)
+                    if total == 0:
+                        raise HTTPException(400, "فایل تصویر خالی است.")
+                    return b"".join(chunks), content_type
+            except httpx.TimeoutException:
+                raise HTTPException(504, "مهلت دریافت تصویر از Dropbox تمام شد.")
+            except httpx.RequestError:
+                raise HTTPException(502, "ارتباط با Dropbox برقرار نشد.")
     raise HTTPException(502, "تعداد تغییرمسیرهای Dropbox بیش از حد مجاز است.")
 
 
@@ -87,12 +111,17 @@ async def ask_openai(image_bytes: bytes, mime_type: str, prompt: str) -> str:
             {"type": "input_image", "image_url": data_url},
         ]}],
     }
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-        response = await client.post(
-            "https://api.openai.com/v1/responses",
-            headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
-            json=payload,
-        )
+    try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+            response = await client.post(
+                "https://api.openai.com/v1/responses",
+                headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
+                json=payload,
+            )
+    except httpx.TimeoutException:
+        raise HTTPException(504, "مهلت پاسخ‌گویی OpenAI تمام شد.")
+    except httpx.RequestError:
+        raise HTTPException(502, "ارتباط با OpenAI برقرار نشد.")
     if response.is_error:
         detail = "خطا از سرویس OpenAI دریافت شد."
         try:
