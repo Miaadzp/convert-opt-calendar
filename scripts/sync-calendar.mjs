@@ -92,10 +92,9 @@ try {
 const entries = new Map((previous.years ?? []).map((item) => [item.year, item]));
 entries.set(year, { year, file: `${year}.json`, sha256: yearHash });
 const years = [...entries.values()].sort((a, b) => a.year - b.year);
-const version = years.map((item) => {
-  if (item.year === year) return `${year}.${output.sourceDataVersion}`;
-  return `${item.year}.retained`;
-}).join("+");
+const version = years.map((item) => item.year === year
+  ? output.sourceDataVersion
+  : `${item.year}.retained`).join("+");
 const manifest = {
   schemaVersion: 1,
   version,
