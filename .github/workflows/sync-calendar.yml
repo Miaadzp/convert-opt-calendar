@@ -1,0 +1,42 @@
+name: Sync official-source calendar JSON
+
+on:
+  workflow_dispatch:
+    inputs:
+      year:
+        description: "Jalali year (leave empty to use current Tehran year)"
+        required: false
+        type: string
+  schedule:
+    - cron: "15 4 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Validate upstream JSON and prepare local calendar
+        run: |
+          if [ -n "${{ inputs.year }}" ]; then
+            node scripts/sync-calendar.mjs --year="${{ inputs.year }}"
+          else
+            node scripts/sync-calendar.mjs
+          fi
+      - name: Commit changed calendar files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add calendar/*.json
+          if git diff --cached --quiet; then
+            echo "Calendar is already up to date."
+          else
+            git commit -m "Update validated calendar data"
+            git push
+          fi
