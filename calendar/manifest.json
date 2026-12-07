@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "version": "1405.2.2",
+  "updatedAt": "2026-12-07T00:00:00Z",
+  "years": [
+    {
+      "year": 1405,
+      "file": "1405.json",
+      "sha256": "839ae361822f50003c1bdd1d6383f512f7e8bb2cba1342b768212103a0eb5145"
+    }
+  ]
+}
