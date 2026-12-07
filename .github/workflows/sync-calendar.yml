@@ -1,6 +1,11 @@
 name: Sync official-source calendar JSON
 
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - "scripts/sync-calendar.mjs"
+      - ".github/workflows/sync-calendar.yml"
   workflow_dispatch:
     inputs:
       year:
